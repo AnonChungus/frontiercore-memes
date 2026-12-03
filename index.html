@@ -88,7 +88,7 @@ const isClip=it=>it.type==="video";
 const byNum={}; DATA.forEach(it=>{byNum[it.num]=it; it.hay=(it.title+" "+it.kw+" "+(GROUP_WORDS[it.group]||"")+" "+(isClip(it)?"video clip":it.type==="gif"?"gif":"image photo")+" #"+it.num+" "+(it.acct||"")).toLowerCase();});
 
 function mount(){
-  $("sub").textContent=DATA.length+" reaction memes and clips in three sections. Tap a tile to open it big. Clips play inside the popup. Every tile has a Copy button.";
+  $("sub").textContent=DATA.length+" reaction memes and clips in three sections. Tap a tile to open it big. Clips play inside the popup. Images: Copy puts the picture on your clipboard so you can paste it into X. Clips: use Share video (or Save video) and attach the file in the reply. Do not paste an X link into a reply; it shows as a hyperlink and the video will not play.";
   $("kind").innerHTML=KINDS.map(k=>'<button data-k="'+k[0]+'">'+k[1]+'</button>').join("");
   $("kind").onclick=e=>{const b=e.target.closest("button");if(!b)return;kind=b.dataset.k;render();};
   $("group").innerHTML='<option value="all">All reactions</option>'+Object.keys(GROUPS).map(k=>'<option value="'+k+'">'+GROUPS[k]+'</option>').join("");
@@ -104,7 +104,7 @@ function card(it){
    +'<span class="num">#'+it.num+'</span>'
    +(clip?'<span class="badge">CLIP'+(it.dur?' '+Math.round(it.dur/1000)+'s':'')+'</span>':it.type==="gif"?'<span class="badge">GIF</span>':'')
    +'</button><div class="ctitle">'+esc(it.title)+'</div>'
-   +'<button class="btn" data-copy="'+it.num+'">'+(clip?'Copy X link':'Copy image')+'</button></div>';
+   +'<button class="btn" data-copy="'+it.num+'">'+(clip?'Share video':'Copy image')+'</button></div>';
 }
 function render(){
   const toks=q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -129,6 +129,11 @@ function render(){
 
 /* ---------- copy ---------- */
 function xlink(it){return it.x;}
+function flash(btn,t,c){
+  const orig=btn.dataset.label||btn.textContent; btn.dataset.label=orig;
+  btn.textContent=t; btn.className=btn.className.replace(/\s(ok|err)/g,"")+(c?" "+c:"");
+  setTimeout(()=>{btn.textContent=orig;btn.className=btn.className.replace(/\s(ok|err)/g,"");},1800);
+}
 async function toPngBlob(url){
   const r=await fetch(url); if(!r.ok)throw new Error("fetch "+r.status);
   const b=await r.blob(); if(b.type==="image/png")return b;
@@ -138,23 +143,45 @@ async function toPngBlob(url){
   return await new Promise((res,rej)=>c.toBlob(x=>x?res(x):rej(new Error("toBlob")),"image/png"));
 }
 function download(it){
-  const a=document.createElement("a");a.href=it.file;a.download=it.file.split("/").pop();document.body.appendChild(a);a.click();a.remove();
+  const href=it.clip||it.file;
+  const a=document.createElement("a");a.href=href;a.download=href.split("/").pop();document.body.appendChild(a);a.click();a.remove();
 }
 async function copyText(t){
   try{await navigator.clipboard.writeText(t);return true;}catch(e){}
   try{const ta=document.createElement("textarea");ta.value=t;ta.style.cssText="position:fixed;top:0;left:0;opacity:0";document.body.appendChild(ta);ta.focus();ta.select();const ok=document.execCommand("copy");ta.remove();return ok;}catch(e){return false;}
 }
+async function clipFile(it){
+  if(!it.clip)throw new Error("no local clip");
+  const r=await fetch(it.clip); if(!r.ok)throw new Error("fetch "+r.status);
+  const blob=await r.blob();
+  const name=(it.clip.split("/").pop()||("clip-"+it.num+".mp4"));
+  return new File([blob], name, {type: blob.type||"video/mp4"});
+}
+async function shareClip(it,btn){
+  try{
+    const file=it.clip?await clipFile(it):null;
+    if(file && navigator.canShare && navigator.canShare({files:[file]})){
+      await navigator.share({files:[file], title:"#"+it.num+" "+it.title, text: it.acct?("via @"+it.acct):it.title});
+      flash(btn,"Shared","ok");
+      return;
+    }
+    if(it.clip){ download(it); flash(btn,"Saved video","ok"); return; }
+    flash(btn,"No video file","err");
+  }catch(e){
+    if(e && e.name==="AbortError") return;
+    try{ if(it.clip){ download(it); flash(btn,"Saved video","ok"); } else flash(btn,"Share failed","err"); }
+    catch(e2){ flash(btn,"Share failed","err"); }
+  }
+}
 async function doCopy(it,btn){
-  const orig=btn.dataset.label||btn.textContent; btn.dataset.label=orig;
-  const set=(t,c)=>{btn.textContent=t;btn.className=btn.className.replace(/\s(ok|err)/g,"")+(c?" "+c:"");setTimeout(()=>{btn.textContent=orig;btn.className=btn.className.replace(/\s(ok|err)/g,"");},1800);};
-  if(isClip(it)){ set(await copyText(xlink(it))?"Copied X link":"Copy failed","") ; if(btn.textContent==="Copied X link")btn.classList.add("ok"); return; }
+  if(isClip(it)){ await shareClip(it,btn); return; }
   btn.textContent="Copying";
   try{
     if(!(navigator.clipboard&&window.ClipboardItem))throw new Error("no clipboard image api");
     await navigator.clipboard.write([new ClipboardItem({"image/png":toPngBlob(it.file)})]);
-    set("Copied","ok");
+    flash(btn,"Copied","ok");
   }catch(e){
-    try{download(it);set("Saved file instead","ok");}catch(e2){set("Copy failed","err");}
+    try{download(it);flash(btn,"Saved file instead","ok");}catch(e2){flash(btn,"Copy failed","err");}
   }
 }
 
@@ -192,8 +219,8 @@ function openItem(n){
    '<div class="bar"><div class="t">#'+it.num+' · '+esc(it.title)+'<small>'+(GROUPS[it.group]||"")+(via?' · '+via:'')+'</small></div>'
    +'<div class="nav"><button class="xbtn" id="prev" aria-label="Previous">‹</button><button class="xbtn" id="next" aria-label="Next">›</button><button class="xbtn" id="close" aria-label="Close">✕</button></div></div>'
    +'<div class="stage">'+stage+'</div>'
-   +'<div class="actions"><button class="btn" id="mcopy">'+(clip?'Copy X link':'Copy image')+'</button>'
-   +(clip?'<button class="btn" id="mtweet">'+'Show X post'+'</button>':'<button class="btn" id="mdl">Save file</button>')
+   +'<div class="actions"><button class="btn" id="mcopy">'+(clip?'Share video':'Copy image')+'</button>'
+   +(clip?'<button class="btn" id="msave">Save video</button><button class="btn" id="mtweet">Show X post</button><button class="btn" id="mlink">Copy X link (intent only)</button>':'<button class="btn" id="mdl">Save file</button>')
    +(it.x?'<a class="btn" style="text-decoration:none;text-align:center" href="'+esc(it.x)+'" target="_blank" rel="noopener">Open on X</a>':(it.src&&/^https?:/.test(it.src)?'<a class="btn" style="text-decoration:none;text-align:center" href="'+esc(it.src)+'" target="_blank" rel="noopener">Source</a>':''))
    +'</div>'
    +(it.best?'<div class="meta">'+esc(it.best)+'</div>':'');
@@ -206,6 +233,8 @@ function openItem(n){
   if(clip){
     const v=$("vid");
     if(v){v.addEventListener("error",()=>{const st=document.querySelector(".stage");st.innerHTML='<div class="tweet" id="tw"></div>';embedTweet(it,$("tw"));},{once:true});}
+    if($("msave"))$("msave").onclick=e=>{ if(!it.clip){flash(e.currentTarget,"No video file","err");return;} download(it); flash(e.currentTarget,"Saved video","ok"); };
+    if($("mlink"))$("mlink").onclick=async e=>{ const ok=it.x&&await copyText(it.x); flash(e.currentTarget, ok?"Copied for intent":"Copy failed", ok?"ok":"err"); };
     $("mtweet").onclick=()=>{const st=document.querySelector(".stage");st.innerHTML='<div class="tweet" id="tw"></div>';embedTweet(it,$("tw"));};
   }
 }
